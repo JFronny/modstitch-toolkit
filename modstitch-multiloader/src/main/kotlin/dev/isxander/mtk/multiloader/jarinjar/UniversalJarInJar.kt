@@ -23,6 +23,7 @@ abstract class UniversalJarInJar @Inject constructor() {
         target: Project,
         universalJar: TaskProvider<out Jar>,
         neoforgeEnabled: Boolean,
+        splitSources: Boolean,
     ) {
         val fabricIncludeConfig = target.configurations.named("fabricInclude")
         val commonIncludeConfig = target.configurations.dependencyScope("commonInclude")
@@ -77,8 +78,12 @@ abstract class UniversalJarInJar @Inject constructor() {
         }
 
         val main = target.sourceSets.getByName(SourceSet.MAIN_SOURCE_SET_NAME)
+        val client = if (splitSources) target.sourceSets.getByName("client") else null
         val fabric = target.sourceSets.getByName("fabric")
         val processMainResources = target.tasks.named<ProcessResources>(main.processResourcesTaskName)
+        val processClientResources = client?.let {
+            target.tasks.named<ProcessResources>(it.processResourcesTaskName)
+        }
         val processFabricResources = target.tasks.named<ProcessResources>(fabric.processResourcesTaskName)
         val fabricModJson = target.layout.file(
             processFabricResources.map { it.destinationDir.resolve("fabric.mod.json") },
@@ -101,6 +106,9 @@ abstract class UniversalJarInJar @Inject constructor() {
             destinationDir = target.layout.buildDirectory.dir("modstitch-multiloader/universal-resources").get().asFile
 
             from(processMainResources.map { it.destinationDir })
+            if (processClientResources != null) {
+                from(processClientResources.map { it.destinationDir })
+            }
             from(processFabricResources.map { it.destinationDir }) {
                 exclude("fabric.mod.json")
             }

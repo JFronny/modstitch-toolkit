@@ -33,3 +33,8 @@ val Project.conventionLoomRemap by convention(default = false)
  * Whether the NeoForge target is enabled.
  */
 val Project.conventionNeoforge by convention(default = true)
+
+/**
+ * Whether to split the common source set into `main` and `client` source sets
+ */
+val Project.conventionSplitSources by convention(default = false)

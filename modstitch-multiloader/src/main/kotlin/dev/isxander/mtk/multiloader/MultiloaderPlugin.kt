@@ -13,10 +13,12 @@ import net.neoforged.gradle.common.tasks.JarJar
 import org.gradle.api.Plugin
 import org.gradle.api.Project
 import org.gradle.api.Task
+import org.gradle.api.artifacts.Configuration
 import org.gradle.api.file.DuplicatesStrategy
 import org.gradle.api.problems.Problems
 import org.gradle.api.tasks.SourceSet
 import org.gradle.api.tasks.SourceSetContainer
+import org.gradle.api.tasks.TaskProvider
 import org.gradle.api.tasks.bundling.Jar
 import org.gradle.api.tasks.compile.JavaCompile
 import org.gradle.api.tasks.scala.ScalaCompile
@@ -30,29 +32,30 @@ class MultiloaderPlugin @Inject constructor(
 ) : Plugin<Project> {
     override fun apply(target: Project) {
         val neoforgeEnabled = target.conventionNeoforge.get()
+        val splitSources = target.conventionSplitSources.get()
 
-        applyPlugins(target, neoforgeEnabled)
+        applyPlugins(target, neoforgeEnabled, splitSources)
         setupFeatures(target, neoforgeEnabled)
         setupNeoforgeConfigurations(target)
         configurePublicationCapabilities(target, neoforgeEnabled)
-        setupCommonConfigurations(target)
-        setupFabricClasspath(target)
+        setupCommonConfigurations(target, splitSources)
+        setupFabricClasspath(target, splitSources)
         if (neoforgeEnabled) setupNeoforgeClasspath(target)
-        setupCommonSources(target, neoforgeEnabled)
-        if (neoforgeEnabled) setupCommonNeoforgeVerification(target)
+        setupCommonSources(target, neoforgeEnabled, splitSources)
+        if (neoforgeEnabled) setupCommonNeoforgeVerification(target, splitSources)
         setupFabricJarInJar(target)
         if (neoforgeEnabled) setupNeoforgeJarJar(target)
         if (target.conventionUniversalJar.get()) {
-            setupUniversalJar(target, neoforgeEnabled)
+            setupUniversalJar(target, neoforgeEnabled, splitSources)
         }
         setupJarDepends(target, neoforgeEnabled)
         setupLoomManifests(target)
         setupFabricRunConfigs(target)
-        if (neoforgeEnabled) setupNeoforgeRunConfigs(target)
-        setupClasspathAttributes(target, neoforgeEnabled)
+        if (neoforgeEnabled) setupNeoforgeRunConfigs(target, splitSources)
+        setupClasspathAttributes(target, neoforgeEnabled, splitSources)
     }
 
-    private fun applyPlugins(target: Project, neoforgeEnabled: Boolean) {
+    private fun applyPlugins(target: Project, neoforgeEnabled: Boolean, splitSources: Boolean) {
         // Used to provide the `api` things.
         target.pluginManager.apply("java-library")
 
@@ -76,9 +79,12 @@ class MultiloaderPlugin @Inject constructor(
         } else {
             target.pluginManager.apply("net.fabricmc.fabric-loom")
         }
+
+        if (splitSources) target.loom.splitEnvironmentSourceSets()
     }
 
     private val SourceSetContainer.main get() = named("main")
+    private val SourceSetContainer.client get() = named("client")
     private val SourceSetContainer.fabric get() = named("fabric")
     private val SourceSetContainer.neoforge get() = named("neoforge")
 
@@ -93,7 +99,7 @@ class MultiloaderPlugin @Inject constructor(
      *
      * These configurations are used to share common dependencies between the main, fabric, and neoforge source sets.
      */
-    private fun setupCommonConfigurations(target: Project) {
+    private fun setupCommonConfigurations(target: Project, splitSources: Boolean) {
         target.configurations {
             val commonCompileOnly = dependencyScope("commonCompileOnly")
             val commonRuntimeOnly = dependencyScope("commonRuntimeOnly")
@@ -103,16 +109,31 @@ class MultiloaderPlugin @Inject constructor(
             val commonAnnotationProcessor = dependencyScope("commonAnnotationProcessor")
 
             fun inherit(sourceSet: SourceSet) {
-                sourceSet.compileOnlyConfigurationName { extendsFrom(commonCompileOnly) }
-                sourceSet.runtimeOnlyConfigurationName { extendsFrom(commonRuntimeOnly) }
-                sourceSet.implementationConfigurationName { extendsFrom(commonImplementation) }
-                sourceSet.apiConfigurationName { extendsFrom(commonApi) }
-                sourceSet.compileOnlyApiConfigurationName { extendsFrom(commonCompileOnlyApi) }
-                sourceSet.annotationProcessorConfigurationName { extendsFrom(commonAnnotationProcessor) }
+                fun extendsFromIfPresent(name: String, vararg configurations: Configuration) {
+                    if (findByName(name) != null) named(name) { extendsFrom(*configurations) }
+                }
+
+                extendsFromIfPresent(sourceSet.compileOnlyConfigurationName, commonCompileOnly.get())
+                extendsFromIfPresent(sourceSet.runtimeOnlyConfigurationName, commonRuntimeOnly.get())
+                extendsFromIfPresent(sourceSet.implementationConfigurationName, commonImplementation.get())
+                extendsFromIfPresent(sourceSet.annotationProcessorConfigurationName, commonAnnotationProcessor.get())
+                if (findByName(sourceSet.apiConfigurationName) != null) {
+                    extendsFromIfPresent(sourceSet.apiConfigurationName, commonApi.get())
+                    extendsFromIfPresent(sourceSet.compileOnlyApiConfigurationName, commonCompileOnlyApi.get())
+                } else {
+                    // `client` doesn't have `api`/`compileOnlyApi` configurations
+                    sourceSet.compileClasspathConfigurationName {
+                        extendsFrom(commonApi, commonCompileOnlyApi)
+                    }
+                    sourceSet.runtimeClasspathConfigurationName {
+                        extendsFrom(commonApi)
+                    }
+                }
             }
 
             val sourceSets = target.sourceSets
             inherit(sourceSets.main.get())
+            if (splitSources) inherit(sourceSets.client.get())
             inherit(sourceSets.fabric.get())
             inherit(sourceSets.neoforge.get())
         }
@@ -121,32 +142,37 @@ class MultiloaderPlugin @Inject constructor(
     /**
      * Configures the fabric and neoforge source sets to include common output.
      *
-     * - Adds the main source set output to each loader source set's compile classpath
-     * - Adds the main source set output to each loader source set's runtime classpath
-     * - Bundles main output into loader jars
+     * - Adds the common source set output to each loader source set's compile classpath
+     * - Adds the common source set output to each loader source set's runtime classpath
+     * - Bundles common output into loader jars
      */
-    private fun setupCommonSources(target: Project, neoforgeEnabled: Boolean) {
+    private fun setupCommonSources(target: Project, neoforgeEnabled: Boolean, splitSources: Boolean) {
         val sourceSets = target.sourceSets
 
-        val main = sourceSets.main.get()
+        val commonSourceSets = buildList {
+            add(sourceSets.main.get())
+            if (splitSources) add(sourceSets.client.get())
+        }
         val fabric = sourceSets.fabric.get()
 
         fun configureSourceSet(sourceSet: SourceSet) {
             target.dependencies {
-                sourceSet.compileOnlyConfigurationName(main.output)
-                sourceSet.runtimeOnlyConfigurationName(main.output)
+                commonSourceSets.forEach {
+                    sourceSet.compileOnlyConfigurationName(it.output)
+                    sourceSet.runtimeOnlyConfigurationName(it.output)
+                }
             }
 
             target.tasks {
                 named<Jar>(sourceSet.jarTaskName) {
                     duplicatesStrategy = DuplicatesStrategy.FAIL
 
-                    from(main.output)
+                    commonSourceSets.forEach { from(it.output) }
                 }
                 named<Jar>(sourceSet.sourcesJarTaskName) {
                     duplicatesStrategy = DuplicatesStrategy.FAIL
 
-                    from(main.allSource)
+                    commonSourceSets.forEach { from(it.allSource) }
                 }
             }
         }
@@ -162,68 +188,94 @@ class MultiloaderPlugin @Inject constructor(
      * To do this, we create an internal source set, `commonNeoforgeCheck`,
      * and run `classes` task. If it succeeds, then the common code is compatible with NeoForge.
      */
-    private fun setupCommonNeoforgeVerification(target: Project) {
+    private fun setupCommonNeoforgeVerification(target: Project, splitSources: Boolean) {
         val sourceSets = target.sourceSets
-
-        val main = sourceSets.main.get()
         val neoforge = sourceSets.neoforge.get()
 
-        val commonNeoforgeCheck = sourceSets.register("commonNeoforgeCheck") {
-            val mainOutput = target.files(main.output)
+        val verifyTasks = mutableListOf<TaskProvider<VerifyCommonNeoforgeOutput>>()
 
-            resources.setSrcDirs(emptyList<Any>())
+        fun registerCheck(
+            checkName: String,
+            verifyTaskName: String,
+            sourceSet: SourceSet,
+            excludeFromClasspath: List<SourceSet>,
+        ) {
+            val check = sourceSets.register(checkName) {
+                val excludedOutput = target.files(excludeFromClasspath.map { it.output })
 
-            compileClasspath = target.files(
-                neoforge.compileClasspath,
-            ) - mainOutput
+                resources.setSrcDirs(emptyList<Any>())
 
-            annotationProcessorPath = target.files(
-                neoforge.annotationProcessorPath,
+                compileClasspath = target.files(
+                    neoforge.compileClasspath,
+                ) - excludedOutput
+
+                annotationProcessorPath = target.files(
+                    neoforge.annotationProcessorPath,
+                )
+
+                runtimeClasspath = output + compileClasspath
+            }
+            // Recompile the source set's sources against NeoForge without assigning their directories
+            // to this internal source set. Source roots stay owned by the original source set in IDE models.
+            target.tasks.named<JavaCompile>(check.get().compileJavaTaskName) {
+                setSource(sourceSet.java)
+            }
+            target.pluginManager.withPlugin("org.jetbrains.kotlin.jvm") {
+                val sources = checkNotNull(sourceSet.kotlin) {
+                    "The Kotlin JVM plugin did not register Kotlin sources for ${sourceSet.name}"
+                }
+                val sourceCompile = target.tasks.named<KotlinCompile>(sourceSet.getCompileTaskName("kotlin"))
+                target.tasks.named<KotlinCompile>(check.get().getCompileTaskName("kotlin")) {
+                    setSource(sources)
+                    // Kotlin embeds the module name in every class's Metadata annotation.
+                    // The check source set's default name would make identical code differ.
+                    compilerOptions.moduleName.set(sourceCompile.flatMap { it.compilerOptions.moduleName })
+                }
+            }
+            target.pluginManager.withPlugin("scala") {
+                val sources = checkNotNull(sourceSet.scala) {
+                    "The Scala plugin did not register Scala sources for ${sourceSet.name}"
+                }
+                target.tasks.named<ScalaCompile>(check.get().getCompileTaskName("scala")) {
+                    setSource(sources)
+                }
+            }
+            val checkClassesTask = target.tasks.named(check.get().classesTaskName)
+
+            // Compare bytecode from the check source set (compiled against the NeoForge classpath)
+            // against bytecode from the original source set (compiled against the common classpath).
+            // If they diverge, the common code resolves to different method signatures under NeoForge.
+            verifyTasks += target.tasks.register<VerifyCommonNeoforgeOutput>(verifyTaskName) {
+                group = "modstitch/multiloader"
+
+                dependsOn(sourceSet.classesTaskName, checkClassesTask)
+                mainClasses.from(sourceSet.output.classesDirs)
+                checkClasses.from(check.get().output.classesDirs)
+            }
+        }
+
+        registerCheck(
+            checkName = "commonNeoforgeCheck",
+            verifyTaskName = "verifyCommonNeoforgeOutput",
+            sourceSet = sourceSets.main.get(),
+            excludeFromClasspath = buildList {
+                add(sourceSets.main.get())
+                if (splitSources) add(sourceSets.client.get())
+            },
+        )
+        if (splitSources) {
+            registerCheck(
+                checkName = "clientNeoforgeCheck",
+                verifyTaskName = "verifyClientNeoforgeOutput",
+                sourceSet = sourceSets.client.get(),
+                // The client check needs main output to resolve references to common code.
+                excludeFromClasspath = listOf(sourceSets.client.get()),
             )
-
-            runtimeClasspath = output + compileClasspath
-        }
-        // Recompile common sources against NeoForge without assigning their directories
-        // to this internal source set. Source roots stay owned by main in IDE models.
-        target.tasks.named<JavaCompile>(commonNeoforgeCheck.get().compileJavaTaskName) {
-            setSource(main.java)
-        }
-        target.pluginManager.withPlugin("org.jetbrains.kotlin.jvm") {
-            val sources = checkNotNull(main.kotlin) {
-                "The Kotlin JVM plugin did not register Kotlin sources for main"
-            }
-            val mainCompile = target.tasks.named<KotlinCompile>(main.getCompileTaskName("kotlin"))
-            target.tasks.named<KotlinCompile>(commonNeoforgeCheck.get().getCompileTaskName("kotlin")) {
-                setSource(sources)
-                // Kotlin embeds the module name in every class's Metadata annotation.
-                // The check source set's default name would make identical code differ.
-                compilerOptions.moduleName.set(mainCompile.flatMap { it.compilerOptions.moduleName })
-            }
-        }
-        target.pluginManager.withPlugin("scala") {
-            val sources = checkNotNull(main.scala) {
-                "The Scala plugin did not register Scala sources for main"
-            }
-            target.tasks.named<ScalaCompile>(commonNeoforgeCheck.get().getCompileTaskName("scala")) {
-                setSource(sources)
-            }
-        }
-        val commonNeoforgeCheckClasses = target.tasks.named(commonNeoforgeCheck.get().classesTaskName)
-
-        // Compare bytecode from `commonNeoforgeCheckClasses` (compiled against the NeoForge classpath)
-        // against bytecode from `main` (compiled against the common classpath).
-        // If they diverge, the common code resolves to different method signatures under NeoForge.
-        val verifyCommonNeoforgeOutput = target.tasks.register<VerifyCommonNeoforgeOutput>("verifyCommonNeoforgeOutput") {
-            group = "modstitch/multiloader"
-
-            dependsOn(main.classesTaskName, commonNeoforgeCheckClasses)
-            mainClasses.from(main.output.classesDirs)
-            checkClasses.from(commonNeoforgeCheck.get().output.classesDirs)
         }
 
         // Any successful NeoForge `classes` build must prove common is NeoForge-compatible.
         target.tasks.named(neoforge.classesTaskName) {
-            dependsOn(verifyCommonNeoforgeOutput)
+            dependsOn(verifyTasks)
         }
     }
 
@@ -236,7 +288,7 @@ class MultiloaderPlugin @Inject constructor(
      *
      * @see setupCommonSources
      */
-    private fun setupFabricClasspath(target: Project) {
+    private fun setupFabricClasspath(target: Project, splitSources: Boolean) {
         val main = target.sourceSets.main.get()
         val fabric = target.sourceSets.fabric.get()
 
@@ -260,15 +312,18 @@ class MultiloaderPlugin @Inject constructor(
 
             // Loom doesn't create the `minecraftNamed*` until afterEvaluate
             // https://github.com/FabricMC/fabric-loom/blob/cf42ac/src/main/java/net/fabricmc/loom/configuration/providers/minecraft/MinecraftSourceSets.java#L123
+            // With split source sets, the full-jar configurations are the client-only ones instead.
             target.afterEvaluate {
                 val fabric = target.sourceSets.fabric.get()
+                val minecraftCompile = if (splitSources) "minecraftClientOnlyNamedCompile" else "minecraftNamedCompile"
+                val minecraftRuntime = if (splitSources) "minecraftClientOnlyNamedRuntime" else "minecraftNamedRuntime"
 
                 // Get *only* the Minecraft-related classpath (includes loader dependencies such as mixin)
                 // and give that to fabric. This is instead of mutating the whole classpath in the source set.
                 // Common dependencies that need to be shared amongst common and fabric should use the common configurations instead.
                 // WARNING: modmuss has said these configurations are Loom internal and subject to breakage/change
-                fabric.compileClasspathConfigurationName { extendsFrom(named("minecraftNamedCompile")) }
-                fabric.runtimeClasspathConfigurationName { extendsFrom(named("minecraftNamedRuntime")) }
+                fabric.compileClasspathConfigurationName { extendsFrom(named(minecraftCompile)) }
+                fabric.runtimeClasspathConfigurationName { extendsFrom(named(minecraftRuntime)) }
             }
         }
 
@@ -276,6 +331,7 @@ class MultiloaderPlugin @Inject constructor(
         // gets the main sourceset's resources to appear in dev runs
         target.loom.mods.register("fabric") {
             sourceSet(main)
+            if (splitSources) sourceSet(target.sourceSets.client.get())
             sourceSet(fabric)
         }
     }
@@ -351,8 +407,13 @@ class MultiloaderPlugin @Inject constructor(
      * - Creates a `universalSourcesJar` task that includes all source sets' sources.
      * - Adds these tasks to the `assemble` task.
      */
-    private fun setupUniversalJar(target: Project, neoforgeEnabled: Boolean) {
+    private fun setupUniversalJar(target: Project, neoforgeEnabled: Boolean, splitSources: Boolean) {
         val sourceSets = target.sourceSets
+
+        val commonSourceSets = buildList {
+            add(sourceSets.main)
+            if (splitSources) add(sourceSets.client)
+        }
 
         val universalJar = target.tasks.register<Jar>("universalJar") {
             group = "build"
@@ -362,7 +423,7 @@ class MultiloaderPlugin @Inject constructor(
 
             // only add classes dirs so we can do another resource
             // processing step for Universal JarInJar
-            from(sourceSets.main.map { it.output.classesDirs })
+            commonSourceSets.forEach { from(it.map { it.output.classesDirs }) }
             from(sourceSets.fabric.map { it.output.classesDirs })
             if (neoforgeEnabled) {
                 from(sourceSets.neoforge.map { it.output.classesDirs })
@@ -374,6 +435,7 @@ class MultiloaderPlugin @Inject constructor(
             target = target,
             universalJar = universalJar,
             neoforgeEnabled = neoforgeEnabled,
+            splitSources = splitSources,
         )
 
         target.tasks.register<Jar>("universalSourcesJar") {
@@ -382,7 +444,7 @@ class MultiloaderPlugin @Inject constructor(
             archiveClassifier = "universal-sources"
             duplicatesStrategy = DuplicatesStrategy.FAIL
 
-            from(sourceSets.main.map { it.allSource })
+            commonSourceSets.forEach { from(it.map { it.allSource }) }
             from(sourceSets.fabric.map { it.allSource })
             if (neoforgeEnabled) {
                 from(sourceSets.neoforge.map { it.allSource })
@@ -476,7 +538,7 @@ class MultiloaderPlugin @Inject constructor(
      * Without this convention set, the run config tasks created will conflict with those of the
      * same name created by Loom, which causes a build failure.
      */
-    private fun setupNeoforgeRunConfigs(target: Project) {
+    private fun setupNeoforgeRunConfigs(target: Project, splitSources: Boolean) {
         target.ngRuns {
             // The convention `neogradle.subsystems.conventions.runs.create-default-run-per-type=false`
             // prevents NeoGradle from making default run configs like Loom
@@ -489,6 +551,7 @@ class MultiloaderPlugin @Inject constructor(
                 modSources {
                     add(neoforge)
                     add(main)
+                    if (splitSources) add(target.sourceSets.client.get())
                     primary = neoforge
                 }
                 // Makes the IDEA run configs use the correct classpath.
@@ -527,12 +590,19 @@ class MultiloaderPlugin @Inject constructor(
      * the mcgradleconventions loader attribute. This allows more effective use of Gradle
      * version catalogs.
      */
-    private fun setupClasspathAttributes(target: Project, neoforgeEnabled: Boolean) {
+    private fun setupClasspathAttributes(target: Project, neoforgeEnabled: Boolean, splitSources: Boolean) {
         val sourceSets = target.sourceSets
 
         target.configurations.configureClasspaths(sourceSets.main.get()) {
             attributes {
                 attribute(modLoaderAttribute, MOD_LOADER_ATTRIBUTE_COMMON)
+            }
+        }
+        if (splitSources) {
+            target.configurations.configureClasspaths(sourceSets.client.get()) {
+                attributes {
+                    attribute(modLoaderAttribute, MOD_LOADER_ATTRIBUTE_COMMON)
+                }
             }
         }
         target.configurations.configureClasspaths(sourceSets.fabric.get()) {

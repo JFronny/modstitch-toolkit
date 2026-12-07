@@ -10,6 +10,9 @@ Uses source sets for per-loader code.
 |   |--- main
 |   |   |--- java
 |   |   |--- resources
+|   |--- client          # only if split source sets are enabled
+|   |   |--- java
+|   |   |--- resources
 |   |--- fabric
 |   |   |--- java
 |   |   |--- resources
@@ -62,6 +65,18 @@ This can be useful when porting your mod to snapshot versions for which NeoForge
 If this is set, the NeoForge gradle plugin is not applied, NeoForge sources are not compiled,
 and the resulting artifacts temporarily become fabric-only.
 
+### Split environment source sets
+
+You can opt in to Loom's split environment source sets by setting the following in the **root project's** `gradle.properties`:
+
+```properties
+mtk.multiloader.splitSources=true
+```
+
+This splits the common source set into `main` and `client`, with only `client` having access to client-side classes.
+
+Note that `fabric` and `neoforge` are not split.
+
 ## Limitations
 
 - **Does not support `fabric-loom-remap`**
@@ -69,12 +84,6 @@ and the resulting artifacts temporarily become fabric-only.
   Currently, this plugin does not support `net.fabricmc.fabric-loom-remap` due to complexity
   with `remapJar` and how that interacts with multiple source sets. This is something I would
   like to support in the future.
-
-- **Does not support split environment source sets**
-
-  For obvious reasons, this plugin does not support split client/server source sets.
-  This is technically possible, but would require a lot of extra work and I personally
-  see little benefit for it.
 
 - **Does not support Fabric-only access wideners / class tweakers**
 
@@ -277,8 +286,8 @@ dependencies {
 Because this plugin just uses Fabric Loom and NeoGradle, you can use the respective plugins'
 DSL to configure such things.
 
-It's important to keep in mind that the Minecraft sources are shared between common (`main`) and `fabric`.
-- Access Widener / Class Tweaker files are configured via Loom which applies to both the `main` and `fabric` source sets.
+It's important to keep in mind that the Minecraft sources are shared between common (`main`/`client`) and `fabric`.
+- Access Widener / Class Tweaker files are configured via Loom which applies to the `main`, `client`, and `fabric` source sets.
 - Access Transformer files are configured via NeoGradle which applies only to the `neoforge` source set.
 
 You configure them just as you would normally, using the respective plugins.
