@@ -49,6 +49,19 @@ dependencies {
 }
 ```
 
+### Temporarily disabling NeoForge
+
+You can temporarily disable NeoForge support by setting the following in the **root project's** `gradle.properties`:
+
+```properties
+mtk.multiloader.neoforge=false
+```
+
+This can be useful when porting your mod to snapshot versions for which NeoForge is not yet available.
+
+If this is set, the NeoForge gradle plugin is not applied, NeoForge sources are not compiled,
+and the resulting artifacts temporarily become fabric-only.
+
 ## Limitations
 
 - **Does not support `fabric-loom-remap`**

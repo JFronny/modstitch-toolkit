@@ -14,11 +14,12 @@ import tools.jackson.databind.node.ObjectNode
  * Gradle has no public API to map capabilities per publication, so adjust the generated
  * metadata as part of its producing task, before publishing or signing consumes the file.
  */
-internal fun configurePublicationCapabilities(project: Project) {
+internal fun configurePublicationCapabilities(project: Project, neoforgeEnabled: Boolean) {
     project.tasks.withType<GenerateModuleMetadata>().configureEach {
         inputs.property("mtk.capabilityGroup", project.provider { project.group.toString() })
         inputs.property("mtk.capabilityName", project.name)
         inputs.property("mtk.capabilityVersion", project.provider { project.version.toString() })
+        inputs.property("mtk.neoforgeEnabled", neoforgeEnabled)
         doLast(PublicationCapabilitiesAction())
     }
 }
@@ -30,7 +31,12 @@ private class PublicationCapabilitiesAction : Action<Task> {
         val group = inputs.getValue("mtk.capabilityGroup") as String
         val name = inputs.getValue("mtk.capabilityName") as String
         val version = inputs.getValue("mtk.capabilityVersion") as String
-        val names = setOf(name, "$name-common", "$name-fabric", "$name-neoforge")
+        val neoforgeEnabled = inputs.getValue("mtk.neoforgeEnabled") as Boolean
+        val loaders = if (neoforgeEnabled) setOf("common", "fabric", "neoforge") else setOf("common", "fabric")
+        val names = buildSet {
+            add(name)
+            loaders.forEach { add("$name-$it") }
+        }
         val file = metadataTask.outputFile.get().asFile
         val mapper = JsonMapper.builder().build()
         val metadata = mapper.readTree(file)
@@ -38,7 +44,7 @@ private class PublicationCapabilitiesAction : Action<Task> {
 
         for (variant in metadata.path("variants")) {
             val loader = variant.path("attributes").path("io.github.mcgradleconventions.loader").stringValue()
-            if (loader !in setOf("common", "fabric", "neoforge")) continue
+            if (loader !in loaders) continue
             for (capability in variant.path("capabilities")) {
                 val capabilityName = capability.path("name").stringValue()
                 if (capability.path("group").stringValue() != group ||

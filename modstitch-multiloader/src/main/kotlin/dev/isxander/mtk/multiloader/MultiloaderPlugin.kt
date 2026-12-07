@@ -29,39 +29,44 @@ class MultiloaderPlugin @Inject constructor(
     private val problems: Problems
 ) : Plugin<Project> {
     override fun apply(target: Project) {
-        applyPlugins(target)
-        setupFeatures(target)
-        configurePublicationCapabilities(target)
+        val neoforgeEnabled = target.conventionNeoforge.get()
+
+        applyPlugins(target, neoforgeEnabled)
+        setupFeatures(target, neoforgeEnabled)
+        setupNeoforgeConfigurations(target)
+        configurePublicationCapabilities(target, neoforgeEnabled)
         setupCommonConfigurations(target)
         setupFabricClasspath(target)
-        setupNeoforgeClasspath(target)
-        setupCommonSources(target)
-        setupCommonNeoforgeVerification(target)
+        if (neoforgeEnabled) setupNeoforgeClasspath(target)
+        setupCommonSources(target, neoforgeEnabled)
+        if (neoforgeEnabled) setupCommonNeoforgeVerification(target)
         setupFabricJarInJar(target)
-        setupNeoforgeJarJar(target)
+        if (neoforgeEnabled) setupNeoforgeJarJar(target)
         if (target.conventionUniversalJar.get()) {
-            setupUniversalJar(target)
+            setupUniversalJar(target, neoforgeEnabled)
         }
-        setupJarDepends(target)
+        setupJarDepends(target, neoforgeEnabled)
         setupLoomManifests(target)
         setupFabricRunConfigs(target)
-        setupNeoforgeRunConfigs(target)
-        setupClasspathAttributes(target)
+        if (neoforgeEnabled) setupNeoforgeRunConfigs(target)
+        setupClasspathAttributes(target, neoforgeEnabled)
     }
 
-    private fun applyPlugins(target: Project) {
+    private fun applyPlugins(target: Project, neoforgeEnabled: Boolean) {
         // Used to provide the `api` things.
         target.pluginManager.apply("java-library")
 
-        // Used to provide NeoForge to the `neoforge` source set.
-        // Requires the following gradle properties in the target project:
-        // This won't actually work until https://github.com/neoforged/NeoGradle/pull/316
-        target.extra["neogradle.subsystems.conventions.sourcesets.automatic-inclusion"] = false
-        target.extra["neogradle.subsystems.conventions.runs.create-default-run-per-type"] = false
-        target.extra["neogradle.subsystems.conventions.configurations.enabled"] = false
-        target.extra["neogradle.subsystems.conventions.jarjar.create-main-jarjar=false"] = false
+        if (neoforgeEnabled) {
+            // Used to provide NeoForge to the `neoforge` source set.
+            // Requires the following gradle properties in the target project:
+            // This won't actually work until https://github.com/neoforged/NeoGradle/pull/316
+            target.extra["neogradle.subsystems.conventions.sourcesets.automatic-inclusion"] = false
+            target.extra["neogradle.subsystems.conventions.runs.create-default-run-per-type"] = false
+            target.extra["neogradle.subsystems.conventions.configurations.enabled"] = false
+            target.extra["neogradle.subsystems.conventions.jarjar.create-main-jarjar=false"] = false
 
-        target.pluginManager.apply("net.neoforged.gradle.userdev")
+            target.pluginManager.apply("net.neoforged.gradle.userdev")
+        }
 
         // Used to provide Minecraft sources to both `main` and `fabric` source set.
         // Requires the following gradle properties in the target project:
@@ -120,12 +125,11 @@ class MultiloaderPlugin @Inject constructor(
      * - Adds the main source set output to each loader source set's runtime classpath
      * - Bundles main output into loader jars
      */
-    private fun setupCommonSources(target: Project) {
+    private fun setupCommonSources(target: Project, neoforgeEnabled: Boolean) {
         val sourceSets = target.sourceSets
 
         val main = sourceSets.main.get()
         val fabric = sourceSets.fabric.get()
-        val neoforge = sourceSets.neoforge.get()
 
         fun configureSourceSet(sourceSet: SourceSet) {
             target.dependencies {
@@ -148,7 +152,7 @@ class MultiloaderPlugin @Inject constructor(
         }
 
         configureSourceSet(fabric)
-        configureSourceSet(neoforge)
+        if (neoforgeEnabled) configureSourceSet(sourceSets.neoforge.get())
     }
 
     /**
@@ -277,17 +281,12 @@ class MultiloaderPlugin @Inject constructor(
     }
 
     /**
-     * Registers a `neoforgeLocalRuntime` configuration.
-     *
-     * - Creates and configures the `neoforgeLocalRuntime` configuration
+     * Adds the `neoforgeLocalRuntime` configuration to the neoforge source set's runtime classpath.
      */
     private fun setupNeoforgeClasspath(target: Project) {
         target.configurations {
             val neoforge = target.sourceSets.neoforge.get()
-
-            // Create a local runtime configuration scoped for the neoforge source set
-            val neoforgeLocalRuntime = dependencyScope("neoforgeLocalRuntime")
-            neoforge.runtimeClasspathConfigurationName { extendsFrom(neoforgeLocalRuntime) }
+            neoforge.runtimeClasspathConfigurationName { extendsFrom(named("neoforgeLocalRuntime")) }
         }
     }
 
@@ -340,7 +339,7 @@ class MultiloaderPlugin @Inject constructor(
         }
 
         target.configurations {
-            val neoforgeInclude = dependencyScope("neoforgeInclude")
+            val neoforgeInclude = named("neoforgeInclude")
             named("neoforgeJarJar") { extendsFrom(neoforgeInclude) }
         }
     }
@@ -352,7 +351,7 @@ class MultiloaderPlugin @Inject constructor(
      * - Creates a `universalSourcesJar` task that includes all source sets' sources.
      * - Adds these tasks to the `assemble` task.
      */
-    private fun setupUniversalJar(target: Project) {
+    private fun setupUniversalJar(target: Project, neoforgeEnabled: Boolean) {
         val sourceSets = target.sourceSets
 
         val universalJar = target.tasks.register<Jar>("universalJar") {
@@ -365,13 +364,16 @@ class MultiloaderPlugin @Inject constructor(
             // processing step for Universal JarInJar
             from(sourceSets.main.map { it.output.classesDirs })
             from(sourceSets.fabric.map { it.output.classesDirs })
-            from(sourceSets.neoforge.map { it.output.classesDirs })
+            if (neoforgeEnabled) {
+                from(sourceSets.neoforge.map { it.output.classesDirs })
+            }
         }
 
         val universalJarInJar = target.objects.newInstance<UniversalJarInJar>()
         universalJarInJar.setup(
             target = target,
             universalJar = universalJar,
+            neoforgeEnabled = neoforgeEnabled,
         )
 
         target.tasks.register<Jar>("universalSourcesJar") {
@@ -382,7 +384,9 @@ class MultiloaderPlugin @Inject constructor(
 
             from(sourceSets.main.map { it.allSource })
             from(sourceSets.fabric.map { it.allSource })
-            from(sourceSets.neoforge.map { it.allSource })
+            if (neoforgeEnabled) {
+                from(sourceSets.neoforge.map { it.allSource })
+            }
         }
 
         target.tasks.named(LifecycleBasePlugin.ASSEMBLE_TASK_NAME) {
@@ -415,14 +419,16 @@ class MultiloaderPlugin @Inject constructor(
      * Configures the `assemble` task to depend on the fabric and neoforge jar tasks.
      * This ensures that the `build` task will produce all jars.
      */
-    private fun setupJarDepends(target: Project) {
+    private fun setupJarDepends(target: Project, neoforgeEnabled: Boolean) {
         val sourceSets = target.sourceSets
         val fabric = sourceSets.fabric.get()
-        val neoforge = sourceSets.neoforge.get()
 
         target.tasks.named(LifecycleBasePlugin.ASSEMBLE_TASK_NAME) {
             dependsOn(fabric.jarTaskName, fabric.sourcesJarTaskName)
-            dependsOn(neoforge.jarTaskName, neoforge.sourcesJarTaskName)
+            if (neoforgeEnabled) {
+                val neoforge = sourceSets.neoforge.get()
+                dependsOn(neoforge.jarTaskName, neoforge.sourcesJarTaskName)
+            }
         }
     }
 
@@ -521,7 +527,7 @@ class MultiloaderPlugin @Inject constructor(
      * the mcgradleconventions loader attribute. This allows more effective use of Gradle
      * version catalogs.
      */
-    private fun setupClasspathAttributes(target: Project) {
+    private fun setupClasspathAttributes(target: Project, neoforgeEnabled: Boolean) {
         val sourceSets = target.sourceSets
 
         target.configurations.configureClasspaths(sourceSets.main.get()) {
@@ -534,9 +540,11 @@ class MultiloaderPlugin @Inject constructor(
                 attribute(modLoaderAttribute, MOD_LOADER_ATTRIBUTE_FABRIC)
             }
         }
-        target.configurations.configureClasspaths(sourceSets.neoforge.get()) {
-            attributes {
-                attribute(modLoaderAttribute, MOD_LOADER_ATTRIBUTE_NEOFORGE)
+        if (neoforgeEnabled) {
+            target.configurations.configureClasspaths(sourceSets.neoforge.get()) {
+                attributes {
+                    attribute(modLoaderAttribute, MOD_LOADER_ATTRIBUTE_NEOFORGE)
+                }
             }
         }
     }

@@ -22,38 +22,42 @@ abstract class UniversalJarInJar @Inject constructor() {
     fun setup(
         target: Project,
         universalJar: TaskProvider<out Jar>,
+        neoforgeEnabled: Boolean,
     ) {
         val fabricIncludeConfig = target.configurations.named("fabricInclude")
-        val neoforgeIncludeConfig = target.configurations.named("neoforgeInclude")
         val commonIncludeConfig = target.configurations.dependencyScope("commonInclude")
 
         fabricIncludeConfig {
             extendsFrom(commonIncludeConfig.get())
         }
-        neoforgeIncludeConfig {
-            extendsFrom(commonIncludeConfig.get())
+
+        val neoforgeIncludeConfig = if (neoforgeEnabled) {
+            target.configurations.named("neoforgeInclude") {
+                extendsFrom(commonIncludeConfig.get())
+            }
+        } else {
+            null
         }
 
-        val embeddedInternalConfig = includeInternalConfig(
-            target,
-            fabricIncludeConfig,
-            neoforgeIncludeConfig,
-        )
+        val embeddedInternalConfig = if (neoforgeIncludeConfig != null) {
+            includeInternalConfig(target, fabricIncludeConfig, neoforgeIncludeConfig)
+        } else {
+            includeInternalConfig(target, fabricIncludeConfig)
+        }
         val fabricMetadataInternalConfig = includeInternalConfig(
             target,
             fabricIncludeConfig,
         )
-        val neoforgeMetadataInternalConfig = includeInternalConfig(
-            target,
-            neoforgeIncludeConfig,
-        )
+        val neoforgeMetadataInternalConfig = neoforgeIncludeConfig?.let {
+            includeInternalConfig(target, it)
+        }
 
         val resolveJarsTask = target.tasks.register<ResolveJarsTask>("resolveEmbeddedJarsJars") {
             group = "modstitch/multiloader"
 
             embeddedFrom(embeddedInternalConfig)
             fabricFrom(fabricMetadataInternalConfig)
-            neoforgeFrom(neoforgeMetadataInternalConfig)
+            neoforgeMetadataInternalConfig?.let { neoforgeFrom(it) }
             outputDirectory = target.layout.buildDirectory.dir("modstitch-multiloader/embedjars/jars")
             fabricResolvedJarsFile =
                 target.layout.buildDirectory.file("modstitch-multiloader/embedjars/fabric-resolved-jars.json")
@@ -61,19 +65,21 @@ abstract class UniversalJarInJar @Inject constructor() {
                 target.layout.buildDirectory.file("modstitch-multiloader/embedjars/neoforge-resolved-jars.json")
         }
 
-        val generateJarJarMetadataTask = target.tasks.register<GenerateJarJarMetadataTask>("generateJarJarMetadata") {
-            group = "modstitch/multiloader"
+        val generateJarJarMetadataTask = if (neoforgeEnabled) {
+            target.tasks.register<GenerateJarJarMetadataTask>("generateJarJarMetadata") {
+                group = "modstitch/multiloader"
 
-            resolvedJarsFile = resolveJarsTask.flatMap { it.neoforgeResolvedJarsFile }
-            metadataFile = target.layout.buildDirectory.file("modstitch-multiloader/embedjars/metadata.json")
+                resolvedJarsFile = resolveJarsTask.flatMap { it.neoforgeResolvedJarsFile }
+                metadataFile = target.layout.buildDirectory.file("modstitch-multiloader/embedjars/metadata.json")
+            }
+        } else {
+            null
         }
 
         val main = target.sourceSets.getByName(SourceSet.MAIN_SOURCE_SET_NAME)
         val fabric = target.sourceSets.getByName("fabric")
-        val neoforge = target.sourceSets.getByName("neoforge")
         val processMainResources = target.tasks.named<ProcessResources>(main.processResourcesTaskName)
         val processFabricResources = target.tasks.named<ProcessResources>(fabric.processResourcesTaskName)
-        val processNeoforgeResources = target.tasks.named<ProcessResources>(neoforge.processResourcesTaskName)
         val fabricModJson = target.layout.file(
             processFabricResources.map { it.destinationDir.resolve("fabric.mod.json") },
         )
@@ -98,12 +104,17 @@ abstract class UniversalJarInJar @Inject constructor() {
             from(processFabricResources.map { it.destinationDir }) {
                 exclude("fabric.mod.json")
             }
-            from(processNeoforgeResources.map { it.destinationDir })
+            if (neoforgeEnabled) {
+                val neoforge = target.sourceSets.getByName("neoforge")
+                from(target.tasks.named<ProcessResources>(neoforge.processResourcesTaskName).map { it.destinationDir })
+            }
 
             from(resolveJarsTask.flatMap { it.outputDirectory })
-            from(generateJarJarMetadataTask.flatMap { it.metadataFile }) {
-                into("META-INF/jarjar")
-                rename { "metadata.json" }
+            if (generateJarJarMetadataTask != null) {
+                from(generateJarJarMetadataTask.flatMap { it.metadataFile }) {
+                    into("META-INF/jarjar")
+                    rename { "metadata.json" }
+                }
             }
             from(patchFabricModJsonTask.flatMap { it.outputFabricModJson }) {
                 into("")

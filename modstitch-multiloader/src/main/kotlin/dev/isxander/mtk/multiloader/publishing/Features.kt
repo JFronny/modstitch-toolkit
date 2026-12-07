@@ -26,7 +26,7 @@ import org.gradle.kotlin.dsl.*
  *
  * Configures the `*Elements` configurations to include mcgradleconventions' loader attribute.
  */
-internal fun setupFeatures(target: Project) {
+internal fun setupFeatures(target: Project, neoforgeEnabled: Boolean) {
     val fabric = target.sourceSets.register("fabric")
     val neoforge = target.sourceSets.register("neoforge")
 
@@ -39,10 +39,12 @@ internal fun setupFeatures(target: Project) {
         withJavadocJar()
     }
 
-    target.java.registerFeature("neoforge") {
-        usingSourceSet(neoforge.get())
-        withSourcesJar()
-        withJavadocJar()
+    if (neoforgeEnabled) {
+        target.java.registerFeature("neoforge") {
+            usingSourceSet(neoforge.get())
+            withSourcesJar()
+            withJavadocJar()
+        }
     }
 
     target.tasks.withType<Javadoc> {
@@ -69,13 +71,15 @@ internal fun setupFeatures(target: Project) {
             // fabric capability set by the feature def
             outgoing.capability(target.provider { "${target.group}:${target.name}:${target.version}" })
         }
-        configureElements(neoforge.get()) {
-            attributes {
-                attribute(modLoaderAttribute, MOD_LOADER_ATTRIBUTE_NEOFORGE)
-            }
+        if (neoforgeEnabled) {
+            configureElements(neoforge.get()) {
+                attributes {
+                    attribute(modLoaderAttribute, MOD_LOADER_ATTRIBUTE_NEOFORGE)
+                }
 
-            // neoforge capability set by the feature def
-            outgoing.capability(target.provider { "${target.group}:${target.name}:${target.version}" })
+                // neoforge capability set by the feature def
+                outgoing.capability(target.provider { "${target.group}:${target.name}:${target.version}" })
+            }
         }
     }
 }

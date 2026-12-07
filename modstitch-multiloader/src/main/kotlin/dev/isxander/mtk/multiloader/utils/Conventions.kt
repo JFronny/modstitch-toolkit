@@ -28,3 +28,8 @@ val Project.conventionUniversalJar by convention(default = true)
  * <26.1 and mappings.
  */
 val Project.conventionLoomRemap by convention(default = false)
+
+/**
+ * Whether the NeoForge target is enabled.
+ */
+val Project.conventionNeoforge by convention(default = true)

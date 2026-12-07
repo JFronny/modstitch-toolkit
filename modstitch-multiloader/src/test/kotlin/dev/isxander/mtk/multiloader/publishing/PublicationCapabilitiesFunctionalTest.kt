@@ -15,8 +15,8 @@ import kotlin.test.assertTrue
 class PublishingFixturePlugin : Plugin<Project> {
     override fun apply(project: Project) {
         project.pluginManager.apply("java-library")
-        setupFeatures(project)
-        configurePublicationCapabilities(project)
+        setupFeatures(project, neoforgeEnabled = true)
+        configurePublicationCapabilities(project, neoforgeEnabled = true)
     }
 }
 
